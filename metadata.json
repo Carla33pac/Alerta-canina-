@@ -1,0 +1,6 @@
+{
+  "name": "Alerta Canina",
+  "description": "Mapa comunitario para reportar perros sueltos en la vía pública en Uruguay según conducta observada. Enfoque en Treinta y Tres, privacidad por aproximación (~100 m) y alertas con vencimiento configurable.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

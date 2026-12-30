@@ -1,0 +1,191 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} { allow read, write: if false; }
+
+    function isSignedIn() { return request.auth != null; }
+    function isAdmin() { return isSignedIn() && request.auth.token.admin == true; }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isRoundedTo100m(val) {
+      return (val is int || val is float)
+        && math.abs(val * 1000 - math.round(val * 1000)) < 0.0001;
+    }
+    function isValidUruguayCoords(lat,lng) {
+      return isRoundedTo100m(lat) && isRoundedTo100m(lng)
+        && lat >= -35.5 && lat <= -30.0 && lng >= -58.6 && lng <= -53.0;
+    }
+    function isSafePublicText(value) {
+      return value is string
+        && !value.lower().matches('(?s).*[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}.*')
+        && !value.lower().matches('(?s).*(https?://|www\\.).*')
+        && !value.lower().matches('(?s).*(\\+?598[ -]?0?9[0-9][ -]?[0-9]{3}[ -]?[0-9]{3}|09[0-9][ -]?[0-9]{3}[ -]?[0-9]{3}).*')
+        && !value.lower().matches('(?s).*[0-9]\\.[0-9]{3}\\.[0-9]{3}-?[0-9].*')
+        && !value.lower().matches('(?s).*(c[ ]?i[ ]?:?[ ]?[0-9]{6,8}|(apto|apartamento)[ ]*[0-9]+|puerta[ ]+[0-9]+|casa[ ]+[0-9]+|nro\\.?[ ]*[0-9]+).*');
+    }
+    function isValidReportData(data) {
+      return data.category in ['loose_non_threatening','chasing_barking','blocking_cornering','attempted_bite','bite_injury','other']
+        && data.riskLevel in ['informational','attention','high','critical']
+        && data.behaviorSummary is string && data.behaviorSummary.size() >= 10 && data.behaviorSummary.size() <= 280
+        && isSafePublicText(data.behaviorSummary)
+        && data.zoneLabel is string && data.zoneLabel.size() >= 3 && data.zoneLabel.size() <= 80
+        && isSafePublicText(data.zoneLabel)
+        && isValidUruguayCoords(data.lat,data.lng) && data.locationPrecisionM == 100
+        && data.animalPresent is bool && data.injuryOccurred is bool
+        && data.status in ['active','resolved','expired','hidden']
+        && data.stillThereCount is int && data.stillThereCount >= 0 && data.stillThereCount <= 1000000
+        && data.notSeenCount is int && data.notSeenCount >= 0 && data.notSeenCount <= 1000000
+        && data.createdAt is timestamp && data.updatedAt is timestamp
+        && data.lastConfirmedAt is timestamp && data.expiresAt is timestamp
+        && (!('resolutionNote' in data) || (data.resolutionNote is string
+          && data.resolutionNote.size() >= 1 && data.resolutionNote.size() <= 200
+          && isSafePublicText(data.resolutionNote)))
+        && (!('moderatedAt' in data) || data.moderatedAt is timestamp);
+    }
+    function isValidVoteData(data) { return data.action in ['still_there','not_seen'] && data.updatedAt is timestamp; }
+    function isValidReportUpdateData(data) {
+      return isValidId(data.reportId) && data.action in ['still_there','not_seen','status_changed']
+        && (!('note' in data) || (data.note is string && data.note.size() >= 1 && data.note.size() <= 160 && isSafePublicText(data.note)))
+        && data.createdAt is timestamp;
+    }
+    function isValidModerationRequestData(data) {
+      return isValidId(data.reportId)
+        && data.reason in ['contains_pii','false_report','duplicate','breed_bias','harassment','wrong_location','resolved_outdated','other']
+        && (!('details' in data) || (data.details is string && data.details.size() >= 1 && data.details.size() <= 400))
+        && data.status in ['open','reviewed','dismissed']
+        && (!('resolutionNote' in data) || (data.resolutionNote is string && data.resolutionNote.size() >= 1 && data.resolutionNote.size() <= 240))
+        && data.createdAt is timestamp && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+    function votePath(reportId,uid) { return /databases/$(database)/documents/reports/$(reportId)/votes/$(uid); }
+    function reportPath(reportId) { return /databases/$(database)/documents/reports/$(reportId); }
+    function isActiveUnexpiredReport() { return existing().status == 'active' && existing().expiresAt > request.time; }
+
+    function isFirstStillThereIncrement(reportId) {
+      return isActiveUnexpiredReport()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['stillThereCount','lastConfirmedAt','updatedAt'])
+        && incoming().stillThereCount == existing().stillThereCount + 1
+        && incoming().lastConfirmedAt == request.time
+        && !exists(votePath(reportId,request.auth.uid))
+        && existsAfter(votePath(reportId,request.auth.uid))
+        && getAfter(votePath(reportId,request.auth.uid)).data.action == 'still_there'
+        && getAfter(votePath(reportId,request.auth.uid)).data.updatedAt == request.time;
+    }
+    function isFirstNotSeenIncrement(reportId) {
+      return isActiveUnexpiredReport()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['notSeenCount','lastConfirmedAt','updatedAt'])
+        && incoming().notSeenCount == existing().notSeenCount + 1
+        && incoming().lastConfirmedAt == request.time
+        && !exists(votePath(reportId,request.auth.uid))
+        && existsAfter(votePath(reportId,request.auth.uid))
+        && getAfter(votePath(reportId,request.auth.uid)).data.action == 'not_seen'
+        && getAfter(votePath(reportId,request.auth.uid)).data.updatedAt == request.time;
+    }
+    function isSwitchToStillThere(reportId) {
+      return isActiveUnexpiredReport() && existing().notSeenCount >= 1
+        && incoming().diff(existing()).affectedKeys().hasOnly(['stillThereCount','notSeenCount','lastConfirmedAt','updatedAt'])
+        && incoming().stillThereCount == existing().stillThereCount + 1
+        && incoming().notSeenCount == existing().notSeenCount - 1
+        && incoming().lastConfirmedAt == request.time
+        && exists(votePath(reportId,request.auth.uid))
+        && get(votePath(reportId,request.auth.uid)).data.action == 'not_seen'
+        && getAfter(votePath(reportId,request.auth.uid)).data.action == 'still_there'
+        && getAfter(votePath(reportId,request.auth.uid)).data.updatedAt == request.time;
+    }
+    function isSwitchToNotSeen(reportId) {
+      return isActiveUnexpiredReport() && existing().stillThereCount >= 1
+        && incoming().diff(existing()).affectedKeys().hasOnly(['stillThereCount','notSeenCount','lastConfirmedAt','updatedAt'])
+        && incoming().notSeenCount == existing().notSeenCount + 1
+        && incoming().stillThereCount == existing().stillThereCount - 1
+        && incoming().lastConfirmedAt == request.time
+        && exists(votePath(reportId,request.auth.uid))
+        && get(votePath(reportId,request.auth.uid)).data.action == 'still_there'
+        && getAfter(votePath(reportId,request.auth.uid)).data.action == 'not_seen'
+        && getAfter(votePath(reportId,request.auth.uid)).data.updatedAt == request.time;
+    }
+
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && (existing().status in ['active','resolved','expired'] || isAdmin());
+      allow list: if existing().status in ['active','resolved','expired'] || isAdmin();
+      allow create: if isSignedIn() && isValidId(reportId)
+        && incoming().keys().hasAll(['category','riskLevel','behaviorSummary','zoneLabel','lat','lng','locationPrecisionM','animalPresent','injuryOccurred','status','stillThereCount','notSeenCount','createdAt','updatedAt','lastConfirmedAt','expiresAt'])
+        && incoming().keys().hasOnly(['category','riskLevel','behaviorSummary','zoneLabel','lat','lng','locationPrecisionM','animalPresent','injuryOccurred','status','stillThereCount','notSeenCount','createdAt','updatedAt','lastConfirmedAt','expiresAt'])
+        && isValidReportData(incoming()) && incoming().status == 'active'
+        && incoming().stillThereCount == 0 && incoming().notSeenCount == 0
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time && incoming().lastConfirmedAt == request.time
+        && incoming().expiresAt >= request.time + duration.value(1,'h')
+        && incoming().expiresAt <= request.time + duration.value(8,'d');
+      allow update: if isSignedIn() && isValidId(reportId)
+        && isValidReportData(incoming()) && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && ((isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status','animalPresent','injuryOccurred','riskLevel','category','behaviorSummary','zoneLabel','expiresAt','resolutionNote','moderatedAt','updatedAt'])
+          && (!('moderatedAt' in incoming()) || incoming().moderatedAt == request.time))
+          || isFirstStillThereIncrement(reportId) || isFirstNotSeenIncrement(reportId)
+          || isSwitchToStillThere(reportId) || isSwitchToNotSeen(reportId));
+      allow delete: if false;
+
+      match /votes/{voterId} {
+        allow get: if isSignedIn() && isValidId(reportId) && isValidId(voterId) && (request.auth.uid == voterId || isAdmin());
+        allow list: if isAdmin();
+        allow create: if isSignedIn() && isValidId(reportId) && isValidId(voterId) && request.auth.uid == voterId
+          && incoming().keys().hasAll(['action','updatedAt']) && incoming().keys().hasOnly(['action','updatedAt'])
+          && isValidVoteData(incoming()) && incoming().updatedAt == request.time
+          && exists(reportPath(reportId)) && get(reportPath(reportId)).data.status == 'active'
+          && get(reportPath(reportId)).data.expiresAt > request.time
+          && ((incoming().action == 'still_there' && getAfter(reportPath(reportId)).data.stillThereCount == get(reportPath(reportId)).data.stillThereCount + 1)
+            || (incoming().action == 'not_seen' && getAfter(reportPath(reportId)).data.notSeenCount == get(reportPath(reportId)).data.notSeenCount + 1));
+        allow update: if isSignedIn() && isValidId(reportId) && isValidId(voterId) && request.auth.uid == voterId
+          && isValidVoteData(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['action','updatedAt'])
+          && incoming().updatedAt == request.time && incoming().action != existing().action
+          && exists(reportPath(reportId)) && get(reportPath(reportId)).data.status == 'active'
+          && get(reportPath(reportId)).data.expiresAt > request.time
+          && ((incoming().action == 'still_there'
+            && getAfter(reportPath(reportId)).data.stillThereCount == get(reportPath(reportId)).data.stillThereCount + 1
+            && getAfter(reportPath(reportId)).data.notSeenCount == get(reportPath(reportId)).data.notSeenCount - 1)
+            || (incoming().action == 'not_seen'
+            && getAfter(reportPath(reportId)).data.notSeenCount == get(reportPath(reportId)).data.notSeenCount + 1
+            && getAfter(reportPath(reportId)).data.stillThereCount == get(reportPath(reportId)).data.stillThereCount - 1));
+        allow delete: if false;
+      }
+    }
+
+    match /reportUpdates/{updateId} {
+      allow get: if isValidId(updateId) && existing().action in ['still_there','not_seen','status_changed'];
+      allow list: if existing().action in ['still_there','not_seen','status_changed'];
+      allow create: if isSignedIn() && isValidId(updateId)
+        && incoming().keys().hasAll(['reportId','action','createdAt'])
+        && incoming().keys().hasOnly(['reportId','action','note','createdAt'])
+        && isValidReportUpdateData(incoming()) && incoming().createdAt == request.time
+        && exists(reportPath(incoming().reportId))
+        && ((incoming().action == 'status_changed' && isAdmin())
+          || (incoming().action in ['still_there','not_seen']
+            && get(reportPath(incoming().reportId)).data.status == 'active'
+            && get(reportPath(incoming().reportId)).data.expiresAt > request.time
+            && existsAfter(votePath(incoming().reportId,request.auth.uid))
+            && getAfter(votePath(incoming().reportId,request.auth.uid)).data.action == incoming().action
+            && getAfter(votePath(incoming().reportId,request.auth.uid)).data.updatedAt == request.time));
+      allow update, delete: if false;
+    }
+
+    match /moderationRequests/{requestId} {
+      allow get: if isAdmin() && isValidId(requestId);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(requestId)
+        && incoming().keys().hasAll(['reportId','reason','status','createdAt'])
+        && incoming().keys().hasOnly(['reportId','reason','details','status','createdAt'])
+        && isValidModerationRequestData(incoming()) && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && exists(reportPath(incoming().reportId))
+        && get(reportPath(incoming().reportId)).data.status in ['active','resolved','expired'];
+      allow update: if isAdmin() && isValidId(requestId) && isValidModerationRequestData(incoming())
+        && incoming().reportId == existing().reportId && incoming().reason == existing().reason
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status','resolutionNote','updatedAt']);
+      allow delete: if false;
+    }
+  }
+}
