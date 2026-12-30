@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test:rules": "npx --yes firebase-tools emulators:exec --project alerta-canina-rules-test --only firestore \"npx --yes tsx --test firestore.rules.test.ts\""
+    "test:rules": "npx --yes firebase-tools emulators:exec --config firebase.test.json --project demo-alerta-canina-rules --only firestore \"npx --yes tsx --test firestore.rules.test.ts\""
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
