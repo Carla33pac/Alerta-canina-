@@ -3,8 +3,7 @@ import fs from 'node:fs';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import { collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, Timestamp, where, writeBatch } from 'firebase/firestore';
 
-const PROJECT_ID='alerta-canina-rules-test';
-const DATABASE_ID='ai-studio-b7888149-0556-48a0-9bec-49f336ca488b';
+const PROJECT_ID='demo-alerta-canina-rules';
 const validReport=()=>({
  category:'chasing_barking',riskLevel:'attention',
  behaviorSummary:'Avanza ladrando detrás de ciclistas cerca de la esquina.',
@@ -15,7 +14,7 @@ const validReport=()=>({
 });
 test('Firestore rules validate report privacy, voting and moderation access',async()=>{
  const rules=fs.readFileSync('firestore.rules','utf8');
- const env=await initializeTestEnvironment({projectId:PROJECT_ID,firestore:{rules,databaseId:DATABASE_ID}});
+ const env=await initializeTestEnvironment({projectId:PROJECT_ID,firestore:{rules}});
  try {
   const a=env.authenticatedContext('tester_a',{firebase:{sign_in_provider:'anonymous'}}).firestore();
   const b=env.authenticatedContext('tester_b',{firebase:{sign_in_provider:'anonymous'}}).firestore();
