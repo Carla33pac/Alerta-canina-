@@ -117,6 +117,13 @@ function AlertaCaninaApp() {
     });
   }, [reports, searchQuery, riskFilter, recencyFilter, scope]);
 
+  // Keep an open detail panel in sync when another device updates this report.
+  useEffect(() => {
+    if (!selectedReport) return;
+    const latest = reports.find((item) => item.id === selectedReport.id);
+    if (latest && latest !== selectedReport) setSelectedReport(latest);
+  }, [reports, selectedReport?.id]);
+
   const selectReport = useCallback((report: DogReport) => {
     setSelectedReport(report);
     setFocusCoords([report.lat, report.lng]);
