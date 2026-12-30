@@ -75,8 +75,8 @@ export async function corroborateReport(report:DogReport,action:VoteAction,note?
  try{await batch.commit();return {stillThereCount:still,notSeenCount:not,myVote:action};}catch(e){handleFirestoreError(e,OperationType.WRITE,REPORTS+'/'+report.id);}
 }
 export async function fetchReportUpdates(reportId:string):Promise<ReportUpdate[]>{
- try{const s=await getDocs(query(collection(db,UPDATES),where('reportId','==',reportId),orderBy('createdAt','desc'),limit(30)));return s.docs.map(d=>mapUpdate(d.id,d.data()));}
- catch(e){if(indexError(e)){try{const s=await getDocs(query(collection(db,UPDATES),where('reportId','==',reportId),limit(30)));return s.docs.map(d=>mapUpdate(d.id,d.data())).sort((a,b)=>(b.createdAt?.toMillis?.()||0)-(a.createdAt?.toMillis?.()||0));}catch(e2){handleFirestoreError(e2,OperationType.LIST,UPDATES);}}handleFirestoreError(e,OperationType.LIST,UPDATES);}
+ try{const s=await getDocs(query(collection(db,UPDATES),where('reportId','==',reportId),where('action','in',['still_there','not_seen','status_changed']),orderBy('createdAt','desc'),limit(30)));return s.docs.map(d=>mapUpdate(d.id,d.data()));}
+ catch(e){if(indexError(e)){try{const s=await getDocs(query(collection(db,UPDATES),where('reportId','==',reportId),where('action','in',['still_there','not_seen','status_changed']),limit(30)));return s.docs.map(d=>mapUpdate(d.id,d.data())).sort((a,b)=>(b.createdAt?.toMillis?.()||0)-(a.createdAt?.toMillis?.()||0));}catch(e2){handleFirestoreError(e2,OperationType.LIST,UPDATES);}}handleFirestoreError(e,OperationType.LIST,UPDATES);}
 }
 export async function submitModerationRequest(reportId:string,reason:ModerationReason,details?:string):Promise<string>{
  if(!auth.currentUser)throw new Error('Iniciá sesión para enviar un aviso a moderación.');
